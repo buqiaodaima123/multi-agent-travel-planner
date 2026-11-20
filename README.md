@@ -1,6 +1,6 @@
 # 行间 · 多 Agent 旅行规划助手
 
-基于 **Python + LangChain + LangGraph** 的多 Agent 旅行规划助手，按《杭州旅行助手：第一版设计草案》实现。
+基于 **Python + LangChain + LangGraph** 的多 Agent 旅行规划助手，
 
 Web 业务版已接入 **Spring Boot + PostgreSQL + Redis + RabbitMQ**：Java 管理账号、协作、任务和正式版本；独立 Python Worker 消费规划任务，执行数据、证据、记忆及 LangGraph checkpoint 存入 PostgreSQL。Redis 提供共享登录态、规划入口限流和公共行政区划及天气缓存。升级、启动及当前边界见 [双语言业务说明](docs/dual-language.md)。SQLite 保留用于独立本地模式和测试。
 
