@@ -4,8 +4,6 @@
 
 Web 业务版已接入 **Spring Boot + PostgreSQL + Redis + RabbitMQ**：Java 管理账号、协作、任务和正式版本；独立 Python Worker 消费规划任务，执行数据、证据、记忆及 LangGraph checkpoint 存入 PostgreSQL。Redis 提供共享登录态、规划入口限流和公共行政区划及天气缓存。升级、启动及当前边界见 [双语言业务说明](docs/dual-language.md)。SQLite 保留用于独立本地模式和测试。
 
-产品面向用户指定的出发地与目的地。首条测试样例：**哈尔滨往返杭州，三天含交通**。出发地是需求字段，不写死在业务逻辑中；但第一版离线 fixture 只覆盖哈尔滨↔杭州。
-
 ## 这版做了什么
 
 - **角色与框架**：协调、资料、交通、规划、核验五个主链角色，由 LangGraph StateGraph 编排；攻略评审按需执行。职责目录在 `backend/app/agents/catalog.py`，可通过只读 `GET /api/agents` 查看。
