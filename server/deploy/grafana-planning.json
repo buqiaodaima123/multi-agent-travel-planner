@@ -1,0 +1,35 @@
+{
+  "title": "行间 · 规划运行",
+  "uid": "xingjian-planning",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": {"from": "now-1h", "to": "now"},
+  "panels": [
+    {
+      "id": 1, "type": "timeseries", "title": "排队、运行与取消中",
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "travel-prometheus"},
+      "targets": [{"refId": "A", "expr": "max by (status) (travel_planning_active{job=\"xingjian\"})", "legendFormat": "{{status}}"}]
+    },
+    {
+      "id": 2, "type": "timeseries", "title": "排队与接管 P95",
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "travel-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "targets": [{"refId": "A", "expr": "max by (phase) (travel_planning_delay_p95_seconds{job=\"xingjian\"})", "legendFormat": "{{phase}}"}]
+    },
+    {
+      "id": 3, "type": "timeseries", "title": "近一小时任务结果",
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "travel-prometheus"},
+      "targets": [{"refId": "A", "expr": "max by (outcome) (travel_planning_finished_last_hour{job=\"xingjian\"})", "legendFormat": "{{outcome}}"}]
+    },
+    {
+      "id": 4, "type": "timeseries", "title": "近一小时供应商调用次数",
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "travel-prometheus"},
+      "targets": [{"refId": "A", "expr": "max by (service) (travel_provider_calls_last_hour{job=\"xingjian\"})", "legendFormat": "{{service}}"}]
+    }
+  ]
+}

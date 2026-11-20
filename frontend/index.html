@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>行间 · 和你一起安排旅行</title>
+  <script src="/static/vendor/vue.global.prod.js"></script>
+  <script src="/static/vendor/leaflet/leaflet.js"></script>
+  <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
+  <link rel="stylesheet" href="/static/base.css?v=20261116-indigo" />
+  <link rel="stylesheet" href="/static/workspace.css?v=20261117-shared-revision" />
+</head>
+<body>
+<div id="app" v-cloak><div class="chat-app" :class="{'sidebar-open': sidebarOpen, 'sidebar-collapsed': sidebarCollapsed, 'is-auth-screen': authRequired && !authUser}">
+  <section v-if="authRequired && !authUser" class="account-page" aria-label="登录行间">
+    <div class="account-intro"><span class="logo-mark">行</span><h1>一起安排，下一段旅行。</h1><p>保存你的行程、旅行偏好和每一次调整。<br>登录后，从一个想法开始。</p></div>
+    <form class="account-form" @submit.prevent="authenticate"><span class="card-kicker">行间 · AI 旅行工作台</span><h2>{{ authMode === 'register' ? '创建你的账号' : '欢迎回来' }}</h2>
+      <label>用户名<input v-model="authForm.username" autocomplete="username" required minlength="3" maxlength="32" pattern="[a-z0-9_]{3,32}" placeholder="小写字母、数字或下划线" :disabled="authBusy" /></label>
+      <label>密码<input type="password" v-model="authForm.password" :autocomplete="authMode === 'register' ? 'new-password' : 'current-password'" required minlength="8" maxlength="72" placeholder="至少 8 位" :disabled="authBusy" /></label>
+      <p v-if="authError" class="chat-error" role="alert">{{ authError }}</p><button class="btn primary" type="submit" :disabled="authBusy">{{ authBusy ? '正在处理…' : authMode === 'register' ? '注册并开始旅行' : '登录' }}</button>
+      <button class="text-button" type="button" @click="authMode = authMode === 'login' ? 'register' : 'login'; authError = ''">{{ authMode === 'login' ? '还没有账号？创建一个' : '已有账号，前往登录' }}</button>
+    </form>
+  </section>
+  <button class="sidebar-backdrop" v-if="sidebarOpen" @click="sidebarOpen = false" aria-label="关闭历史旅行"></button>
+  <aside class="app-sidebar" aria-label="历史旅行">
+    <button class="wordmark" @click="startNew" :disabled="busy"><span class="logo-mark">行</span><span>行间<small>你的 AI 旅行工作台</small></span></button>
+    <button class="new-trip" @click="startNew" :disabled="busy"><span>＋</span> 新的旅行</button>
+    <div class="sidebar-label">我的旅行</div>
+    <div class="trip-history"><button v-for="t in trips" :key="t.id" class="recent-trip" :class="{current: selectedId === t.id}" @click="selectTrip(t.id)" :disabled="busy"><span class="trip-symbol">⌁</span><span>{{ t.title }}<small>{{ stageLabel(t.stage) }}</small></span></button><p v-if="!trips.length" class="sidebar-empty">说说你的旅行想法，<br>第一段旅程就从这里开始。</p></div>
+    <div v-if="invitations.length" class="collab-invites"><strong>同行邀请</strong><div v-for="invite in invitations" :key="invite.id"><span>{{ invite.from }} 邀你加入 {{ invite.title }}</span><button class="btn small" @click="acceptInvite(invite.id)">加入</button></div></div>
+    <div class="sidebar-bottom"><div v-if="authUser" class="account-current"><strong>{{ authUser.username }}</strong><button class="text-button" @click="logout">退出登录</button></div><button v-if="view" class="text-button" @click="navigate('memory')">♡ 管理旅行偏好</button><span class="environment-tag"><i :class="{demo: health && health.offline_demo}"></i>{{ modeText }}</span></div>
+  </aside>
+  <div class="app-main">
+    <header class="app-header"><div class="header-left"><button class="icon-button" @click="toggleSidebar" aria-label="展开或收起历史旅行">☰</button><span class="header-trip-title">{{ view ? (view.requirements.destination_city ? ((view.requirements.destination_landmarks || []).join('、') || view.requirements.destination_city) + '之旅' : '新的旅行') : '旅行工作台' }}</span><span v-if="view" class="header-status">{{ stageLabel(view.trip.stage) }}</span></div><div class="header-actions"><span v-if="health && health.offline_demo" class="demo-label">演示数据</span><button v-if="hasResults" class="text-button desktop-only" @click="showPlan = !showPlan">{{ showPlan ? '收起方案' : '查看方案' }}</button><button v-if="hasPlan && showPlan && resultTab !== 'map'" class="btn small route-toggle" @click="toggleRoutePanel" :aria-pressed="routePanelOpen">{{ routePanelOpen ? '收起地图' : '展开地图' }}</button><button v-if="hasPlan && !isSharedTrip" class="btn primary small" @click="openExport" :disabled="busy || planning">导出行程 ↗</button><button v-if="view" class="icon-button" @click="refresh" :disabled="busy" aria-label="刷新当前旅行">↻</button></div></header>
+    <section v-if="view && authRequired" class="collab-panel" aria-label="同行协作">
+      <div class="collab-heading"><strong>同行协作</strong><span>{{ isSharedTrip ? '共享行程 · 提议后由创建者审核' : '我是创建者 · 审核建议并确认新版本' }}</span><button class="text-button" @click="refresh" :disabled="collabBusy">刷新协作状态</button></div>
+      <p v-if="collabError" class="chat-error" role="alert">{{ collabError }}</p>
+      <template v-if="!isSharedTrip">
+        <form class="collab-form" @submit.prevent="sendInvite"><label>邀请用户名<input v-model="inviteName" placeholder="输入已注册用户的用户名" required /></label><button class="btn small" type="submit" :disabled="collabBusy">邀请同行人</button></form>
+        <p v-if="collabMembers.length" class="collab-muted">成员：{{ collabMembers.map(m => m.username + (m.status === 'accepted' ? '（已加入）' : '（待接受）')).join('、') }}</p>
+      </template>
+      <form v-else class="collab-form collab-suggestion" @submit.prevent="sendCollabProposal">
+        <label>建议类型<select v-model="proposalKind"><option value="itinerary">修改某几天行程</option><option value="budget">修改预算条件</option></select></label>
+        <template v-if="proposalKind === 'itinerary'">
+          <fieldset><legend>选择修改日期</legend><label v-for="day in view.accepted_version?.days || []" :key="day.day_index" class="collab-day"><input type="checkbox" v-model="proposalDays" :value="day.day_index" />第{{ day.day_index+1 }}天 · {{ day.date }}</label></fieldset>
+          <p class="collab-muted">仅修改选中的日期；其他日期、酒店和已锁定安排保留。请明确选日期后再提交。</p>
+        </template>
+        <label v-else>建议预算<input type="number" min="1" v-model="proposalBudget" required /></label>
+        <label class="collab-reason">修改要求与理由<textarea v-model="proposalNote" maxlength="500" placeholder="例如：第二天改成室内活动，少走路，酒店不换" required rows="2"></textarea></label>
+        <button class="btn small" type="submit" :disabled="collabBusy || (proposalKind === 'itinerary' ? !view.accepted_version : planning)">提交修改提案</button>
+      </form>
+      <div class="collab-proposal-list" v-if="collabProposals.length">
+        <article v-for="proposal in collabProposals" :key="proposal.id" class="collab-proposal">
+          <div><strong>{{ proposal.author }}：{{ proposal.note }}</strong><p>{{ collabScope(proposal) }}</p><span class="badge">{{ collabStatus(proposal) }}</span>
+            <p v-if="proposal.result?.diff">修改日费用 {{ money(proposal.result.diff.cost_before) }} → {{ money(proposal.result.diff.cost_after) }} · 新增 {{ proposal.result.diff.added_count }} 项 / 删除 {{ proposal.result.diff.removed_count }} 项 / 修改 {{ proposal.result.diff.modified_count }} 项</p>
+            <p v-if="proposal.result?.error || proposal.syncError" class="chat-error">{{ proposal.result?.error || proposal.syncError }}</p>
+            <details v-if="proposal.isolated && (proposal.result?.diff || proposal.previousResult?.diff)">
+              <summary>{{ proposal.result?.diff ? '查看本提案差异' : '查看上次生成的差异' }}</summary>
+              <div v-for="day in (proposal.result?.diff || proposal.previousResult?.diff).days" :key="day.day_index">
+                <strong>第 {{ day.day_index + 1 }} 天 · {{ day.date }}</strong>
+                <p v-if="!day.items.length">没有行程条目变化</p>
+                <ul v-else><li v-for="(item, index) in day.items" :key="index">
+                  {{ {added:'新增',removed:'删除',modified:'调整'}[item.kind] }} {{ item.title }}
+                  <span v-for="field in item.field_changes" :key="field.field"> · {{ field.label }}：{{ field.before ?? '—' }} → {{ field.after ?? '—' }}</span>
+                </li></ul>
+              </div>
+            </details>
+          </div>
+          <div v-if="!isSharedTrip && proposal.status === 'pending'"><button class="btn small" @click="decideCollabProposal(proposal.id,'approve')" :disabled="collabBusy || (!proposal.isolated && planning)">{{ proposal.kind === 'itinerary' ? '同意并生成局部方案' : '采纳为条件' }}</button><button class="text-button" @click="decideCollabProposal(proposal.id,'reject')" :disabled="collabBusy">拒绝</button></div>
+          <div v-if="proposal.status === 'reviewing' && !proposal.isolated"><button class="text-button" @click="navigate('itinerary')">查看具体差异</button><template v-if="!isSharedTrip && view.proposal?.id === proposal.result?.target_id"><button class="btn primary small" @click="savePlan" :disabled="busy || planning">确认并保存新版本</button><button class="text-button" @click="respond('cancel')" :disabled="busy || planning">取消，保留原方案</button></template></div>
+          <button v-if="!isSharedTrip && proposal.isolated && proposal.status === 'reviewing'" class="btn primary small" :disabled="collabBusy || busy || planning || !!pending || conditionUpdates.count > 0" @click="decideCollabProposal(proposal.id,'confirm',{targetId:proposal.result.target_id,baseVersionId:proposal.result.base_version_id})">确认并保存新版本</button>
+          <button v-if="!isSharedTrip && proposal.isolated && ['reviewing','stale'].includes(proposal.status) && proposal.result?.target_id" class="text-button" :disabled="collabBusy" @click="decideCollabProposal(proposal.id,'discard',{targetId:proposal.result.target_id})">放弃这份差异</button>
+          <button v-if="!isSharedTrip && proposal.isolated && proposal.status === 'stale'" class="btn small" :disabled="collabBusy" @click="decideCollabProposal(proposal.id,'rebase')">基于当前版本重新生成</button>
+          <button v-if="!isSharedTrip && proposal.isolated && proposal.status === 'planning' && ['queued','running'].includes(proposal.taskStatus)" class="text-button" :disabled="collabBusy" @click="decideCollabProposal(proposal.id,'cancel',{taskId:proposal.taskId})">取消生成</button>
+          <button v-if="!isSharedTrip && proposal.kind === 'itinerary' && proposal.status === 'failed'" class="btn small" @click="decideCollabProposal(proposal.id,'retry')" :disabled="collabBusy || (!proposal.isolated && planning)">重试局部规划</button>
+        </article>
+      </div>
+      <p v-if="!isSharedTrip && conditionUpdates.count" class="collab-muted">条件已修改：请点击“更新方案”，核验完成后确认保存新版本。</p>
+    </section>
+    <div class="mobile-switch" v-if="hasResults"><button :class="{active: mobilePanel === 'chat'}" @click="mobilePanel = 'chat'">对话</button><button :class="{active: mobilePanel === 'plan'}" @click="mobilePanel = 'plan'; showPlan = true">{{ hasPlan ? '旅行方案' : '已查交通' }}</button></div>
+    <main class="chat-workspace" :class="{'with-plan': hasResults && showPlan, 'has-route': hasPlan && showPlan && routePanelOpen && resultTab !== 'map', 'mobile-plan': mobilePanel === 'plan' && hasResults, 'shared-readonly': isSharedTrip}">
+      <section v-if="!isSharedTrip" class="chat-pane" aria-label="旅行规划对话">
+        <header v-if="view" class="chat-pane-heading"><div><span class="assistant-heading-mark">✧</span><strong>旅行助手</strong></div><button class="text-button" @click="navigate('events')">处理进度 ↗</button></header>
+        <div v-if="view" class="conversation-context"><span class="context-dot"></span><span>{{ currentStatus }}</span><button class="text-button" v-if="canEditRequirements" @click="toggleReqEdit">查看与编辑条件</button><button class="text-button" v-else @click="navigate('requirements')">旅行条件</button></div>
+        <details v-if="view" class="live-conditions">
+          <summary><strong>当前旅行条件</strong><span aria-live="polite">{{ busy ? '正在提交…' : queueStatus === 'queued' ? '任务正在排队' : queueBusy ? '正在处理请求' : planning ? '规划中，新增条件留待下次应用' : conditionUpdates.count ? '有 ' + conditionUpdates.count + ' 项修改尚未应用' : '已保存，可继续补充' }}</span></summary>
+          <div class="condition-chips" aria-live="polite"><button v-for="field in conditionFields" :key="field.key" :class="{'condition-changed':field.changed}" @click="toggleReqEdit" :disabled="busy"><small>{{ field.label }}</small>{{ field.text }}</button></div>
+          <details class="condition-versions"><summary>查看条件应用情况</summary>
+          <p class="condition-note">当前条件：{{ conditionSummary(conditionVersions.current || view.requirements) }}</p>
+          <p class="condition-note">正在计算：{{ conditionVersions.computing ? conditionSummary(conditionVersions.computing) : '暂无运行中的计算' }}</p>
+          <p class="condition-note">方案采用（{{ conditionVersions.applied_kind === 'draft' ? '草案' : '已保存' }} {{ (view.draft || view.accepted_version)?.version_number ? 'v' + (view.draft || view.accepted_version).version_number : '—' }}）：{{ conditionVersions.applied ? conditionSummary(conditionVersions.applied) : '暂无条件快照' }}<small v-if="conditionVersions.applied_version_id"> · {{ conditionVersions.applied_version_id }}</small></p>
+          </details>
+          <p v-for="item in conditionUpdates.instructions" class="condition-instruction">待调整：{{ item.instruction }}</p>
+          <div class="condition-actions"><button class="btn primary small" :disabled="busy || planning" @click="conditionAction('plan')">{{ hasPlan ? '更新方案' : '开始规划' }}</button><button v-if="['queued','running'].includes(queueStatus) && !isSharedTrip" class="text-button" @click="cancelPlanningTask" :disabled="busy">{{ queueStatus==='queued' ? '取消排队' : '取消执行' }}</button><span v-if="queueStatus==='cancelling'" role="status">正在取消…</span><button class="text-button" @click="toggleReqEdit" :disabled="busy || queueBusy">编辑条件</button><button v-if="conditionUpdates.can_undo" class="text-button" @click="conditionAction('undo')" :disabled="busy || queueBusy">撤销最近修改</button><button v-if="conditionUpdates.count" class="text-button" @click="conditionAction('discard')" :disabled="busy || queueBusy">放弃全部修改</button></div>
+          <p v-if="queueBusy" class="condition-note">本次按已提交的条件执行。任务完成后可继续修改。</p><p v-else-if="planning" class="condition-note">本次按启动时的条件规划。可以继续补充，新增修改不会重启当前任务。</p><p v-if="!planning && view.execution?.error" class="chat-error" role="alert">{{ view.execution.error }}</p><p v-if="!planning && conditionUpdates.count && recalcLabels.length" class="condition-note">更新方案时将：{{ recalcLabels.join('；') }}</p><p v-if="hasPlan && conditionUpdates.count" class="condition-note">当前仍展示上一次生成的方案。点击更新方案后，应用最新条件。</p>
+        </details>
+        <div v-if="!hasPlan && view?.partial?.available" class="card card-pad" aria-label="已查询资料">
+          <strong>已查询资料</strong><p>景点 {{ view.partial.pois || 0 }} · 餐厅 {{ view.partial.restaurants || 0 }} · 酒店 {{ view.partial.hotels || 0 }} · 天气 {{ view.partial.weather_days || 0 }} 天</p>
+          <p class="muted">{{ view.partial.note || '这些资料不是通过核验的完整方案。' }}</p>
+        </div>
+        <div class="conversation" ref="conversation" role="log" aria-label="对话记录" aria-live="polite">
+          <div v-if="!view && !busy" class="chat-welcome"><span class="welcome-eyebrow"><i></i> 行间 · AI 旅行工作台</span><span class="welcome-symbol" aria-hidden="true">↗</span><h1>这次，想去哪里？</h1><p>从一个旅行想法开始，<br>一起安排路线、时间和预算。</p><div class="starter-prompts"><button @click="usePrompt('想安排一次轻松的旅行，帮我一起规划')"><span>⌁</span><strong>规划一段旅程</strong><small>聊聊目的地和旅行想法</small></button><button @click="usePrompt('预算还没想好，想先知道一次旅行大概需要多少钱')"><span>¥</span><strong>算算旅行预算</strong><small>看看这趟旅行大概要花多少</small></button><button @click="composerMode = 'guide'; usePrompt('')"><span>▤</span><strong>检查已有攻略</strong><small>带上攻略，核对路线与时间</small></button></div><button v-if="health && health.offline_demo" class="demo-prompt" @click="demoPrompt">体验离线样例 · 哈尔滨往返杭州 →</button></div>
+          <div class="history-notice" v-if="historyError">{{ historyError }} <button class="text-button" @click="loadHistory()">重试</button></div>
+          <article v-for="message in chatMessages" :key="message.id" class="chat-message" :class="message.role"><span v-if="message.role === 'assistant'" class="assistant-mark">行</span><div class="message-body">{{ message.text }}</div></article>
+          <article v-if="optimisticMessage" class="chat-message user"><div class="message-body">{{ optimisticMessage }}</div></article>
+          <button v-if="historyMore" class="text-button history-more" @click="loadHistory()" :disabled="historyLoading">继续加载对话记录</button>
+          <article v-if="pending && !busy && !planning" class="chat-message assistant current-action"><span class="assistant-mark">行</span><div class="decision-card">
+            <template v-if="pending.type === 'requirements_confirmation'"><span class="card-kicker">旅行条件已整理</span><h3>准备好，就开始规划</h3><p>{{ conditionSummary(view.requirements) }}</p><p class="card-note">确认后查询交通与旅行资料，生成每天的安排和费用参考。</p><div class="actions"><button class="btn primary" @click="conditionAction('plan')">确认并开始规划</button><button class="text-button" @click="toggleReqEdit">调整条件</button></div></template>
+            <template v-else-if="pending.type === 'clarification'"><h3>再补充一点，就能继续</h3><p v-for="(q, i) in pendingQuestions" :key="i">{{ q }}</p><button class="text-button" v-if="pendingQuestions.some(q => /日期|几点|时间/.test(q))" @click="datesOpen = !datesOpen">选择日期与时间 ↓</button><div class="quick-dates" v-if="datesOpen"><label>出发日期<input type="date" v-model="quickDates.start" /></label><label>返程日期<input type="date" v-model="quickDates.end" /></label><label>最早出发（发车／起飞）<input type="time" v-model="quickDates.earliest" /></label><label>最晚返回（到站／落地）<input type="time" v-model="quickDates.latest" /></label><button class="btn primary small" @click="sendDates">补充并继续</button></div></template>
+            <template v-else-if="pending.type === 'plan_confirmation'"><span class="card-kicker">草案已就绪</span><h3>看看这份行程怎么样</h3><p>{{ view.draft ? budgetRange(view.draft.budget) : '' }}</p><p class="card-note">确认后再次核验交通与约束，通过后保存为正式版本。保存后可重新打开和导出。</p><div class="actions"><button class="btn primary" @click="savePlan" :disabled="busy || planning || conditionUpdates.count > 0">确认并保存方案</button><button class="btn ghost" @click="navigate('itinerary')">查看方案</button><button class="text-button" @click="respond('cancel')">取消</button></div></template>
+            <template v-else-if="pending.type === 'proposal_confirmation'"><span class="card-kicker">修改待确认</span><h3>只调整第{{ proposalScopeText }}天</h3><p>基于第{{ view.proposal.base_version_number }}版 · 费用变化 {{ diffCost >= 0 ? '+' : '' }}{{ money(diffCost) }}</p><p class="card-note">查看具体差异，确认后保存新版本。未确认前保留原正式行程。</p><div class="actions"><button class="btn primary" @click="savePlan" :disabled="busy || planning || conditionUpdates.count > 0">确认修改并保存新版本</button><button class="btn ghost" @click="navigate('itinerary')">查看差异</button><button class="text-button" @click="respond('cancel')">保留原行程</button></div></template>
+            <template v-else><h3>{{ pending.title || '这一步需要调整' }}</h3><p>{{ pending.message }}</p><p v-for="(tip, i) in (pending.data?.suggestions || [])" :key="'tip-' + i" class="card-note">{{ tip }}</p><p v-for="(reason, i) in conflictReasons()" :key="i" class="card-note">{{ reason }}</p>
+              <div v-if="pending.data?.hotel_search" class="hotel-search-results" aria-label="飞猪酒店搜索结果">
+                <p class="card-note">{{ pending.data.hotel_search.price_note }}</p>
+                <p class="card-note">查询日期：{{ pending.data.hotel_search.query.check_in }} 至 {{ pending.data.hotel_search.query.check_out }} · {{ pending.data.hotel_search.query.rooms }}间。住宿按搜索价和实际晚数核算。</p>
+                <article v-for="hotel in pending.data.hotel_search.candidates" :key="hotel.provider_hotel_id" class="hotel-search-result">
+                  <img v-if="hotel.image_url" :src="hotel.image_url" :alt="hotel.hotel_name" loading="lazy" referrerpolicy="no-referrer" />
+                  <div><strong>{{ hotel.hotel_name }}</strong><p>{{ hotel.star }} · 搜索价：{{ hotel.price_display || '待查' }}/间/晚</p><p>{{ hotel.calculation_note }}</p><small>{{ hotel.location?.address }}</small><a v-if="hotel.detail_url" :href="hotel.detail_url" target="_blank" rel="noopener noreferrer">查看飞猪详情 ↗</a></div>
+                </article>
+                <p v-if="!pending.data.hotel_search.candidates.length" class="card-note">本次搜索没有返回酒店候选。</p>
+                <p v-if="pending.data.hotel_search.system_message" class="card-note">飞猪平台提示：{{ pending.data.hotel_search.system_message }}</p>
+              </div>
+              <p v-if="pending.data?.hotel_search_error" class="card-note">{{ pending.data.hotel_search_error }}</p>
+              <div class="actions"><button class="btn primary small" @click="submitText('重新规划')">{{ pending.type === 'hotel_quote_required' ? '重新查询' : '更新方案' }}</button><button class="btn ghost small" v-if="canEditRequirements" @click="toggleReqEdit">{{ pending.type === 'hotel_quote_required' ? '填写酒店价格' : '修改条件（预算／日期／交通／住宿）' }}</button></div></template>
+          </div></article>
+          <div class="document-chips" v-if="view && view.documents.length"><button v-for="doc in view.documents" :key="doc.id" @click="navigate('guide')"><span>▤</span> {{ doc.title }}</button></div>
+          <div class="processing-message" v-if="busy || planning" role="status"><span class="assistant-mark">行</span><span class="spinner"></span>{{ currentStatus }}<button v-if="view" class="text-button" @click="navigate('events')">详情</button></div>
+        </div>
+        <div class="composer-area"><div class="chat-error" v-if="chatError" role="alert">{{ chatError }}<button class="text-button" @click="chatError = ''">关闭</button></div><div v-if="hasPlan && !busy" class="suggested-replies"><button @click="usePrompt('第二天改成室内活动，第一天和第三天别动，酒店不换')">第二天改为室内</button><button @click="usePrompt('第二天减少步行，第一天和第三天别动，酒店不换')">第二天少走一点</button></div><div class="composer"><div v-if="attachment" class="attachment-chip">▤ {{ attachment.name }}<button @click="attachment = null" aria-label="移除附件">×</button></div><div v-if="composerMode === 'guide'" class="composer-mode">添加攻略正文 <button @click="composerMode = 'message'">返回对话 ×</button></div><label class="sr-only" for="chat-input">旅行想法或补充信息</label><textarea id="chat-input" v-model="chatText" :placeholder="composerPlaceholder" rows="3" @keydown="composerKey" :disabled="busy"></textarea><div class="composer-toolbar"><div class="composer-tools"><label class="attach-button" title="添加 .txt 或 .md 攻略"><span>＋</span><span>添加攻略</span><input type="file" accept=".txt,.md,.markdown" @change="chooseAttachment" :disabled="busy" aria-label="添加攻略文件" /></label><button class="text-button" @click="composerMode = composerMode === 'guide' ? 'message' : 'guide'" :disabled="busy">{{ composerMode === 'guide' ? '普通对话' : '粘贴攻略' }}</button></div><button class="send-button" @click="sendChat" :disabled="busy || (!chatText.trim() && !attachment)" aria-label="发送消息">{{ busy ? '…' : '↑' }}</button></div></div><p class="composer-hint">Enter 发送 · Shift + Enter 换行<span v-if="health && health.offline_demo"> · 固定样例，不代表实时报价</span></p></div>
+      </section>
+      <section v-if="hasResults && showPlan" class="result-pane" aria-label="旅行方案"><header class="result-heading"><div><span class="card-kicker">{{ hasPlan ? '你的旅行方案' : '已查询的交通结果' }}</span><h2>{{ (conditionUpdates.count ? conditionUpdates.plan_requirements?.destination_city : view.requirements.destination_city) || '旅行' }} · {{ hasPlan ? itineraryDays.length + '日行程' : '往返交通' }}</h2></div><span class="badge" :class="view.proposal ? 'warn' : view.draft ? 'info' : 'ok'">{{ view.proposal ? '待应用修改' : view.draft ? '草案' : view.accepted_version ? '已保存 v' + view.accepted_version.version_number : '全程待核验' }}</span></header><nav class="result-tabs" aria-label="方案内容"><button v-for="tab in resultTabs" :key="tab.id" :class="{active: resultTab === tab.id}" @click="resultTab = tab.id">{{ tab.label }}</button><button class="text-button" @click="navigate('evidence')">来源 ↗</button></nav><div v-if="conditionUpdates.last_update && !conditionUpdates.count && !planning && (view.draft || view.proposal)" class="update-summary">{{ conditionUpdates.last_update.summary }}</div><div v-if="hasPlan && conditionUpdates.count" class="stale-plan-note">此方案尚未应用最新条件。</div><div v-if="!hasPlan" class="stale-plan-note">交通查询结果已保留；完整行程尚未通过核验，票价和余票以重新查询为准。</div><div class="result-scroll" ref="resultScroll">
+          <template v-if="resultTab === 'map'"><div class="map-day-tabs"><button v-for="day in itineraryDays" :key="day.day_index" class="btn small" :class="{primary: selectedDay === day.day_index}" :aria-pressed="selectedDay === day.day_index" @click="selectedDay = day.day_index">第{{ day.day_index + 1 }}天</button><button v-if="!isSharedTrip" class="text-button" @click="openDayEditor">编辑当天安排 ↗</button></div><trip-map v-if="selectedItineraryDay" :items="selectedItineraryDay.items" :selected-id="selectedItemId" @select="focusItineraryItem($event, true)"></trip-map><ol class="map-place-list"><li v-for="item in routePlaces" :key="item.id"><button @click="focusItineraryItem(item.id, true)"><strong>{{ timeOf(item.start) }} {{ item.title }}</strong><span>{{ item.location ? item.location.name : '位置待确定' }}</span></button></li></ol></template>
+          <template v-if="resultTab === 'itinerary'">
+            <trip-photo v-if="coverPhoto" :photo="coverPhoto" variant="cover" @select="openPhoto" @failed="photoFailed"></trip-photo>
+            <p v-else-if="photoPending.cover" class="photo-loading" role="status">正在寻找旅行配图…</p>
+            <div v-if="pending && pending.type === 'proposal_confirmation' && view.proposal" class="card card-pad">
+              <div class="scope-banner">第 {{ proposalScopeText }} 天待调整 · 未修改日期 {{ (view.proposal.diff.unchanged_day_indexes || []).map(i => i + 1).join('、') || '无' }} · 确认后才保存</div><div class="section-title"><h2>修改差异预览</h2><span class="hint">只显示被修改的日期</span></div>
+              <div v-for="day in view.proposal.diff.days" :key="day.day_index" class="diff-day">
+                <div class="section-title" style="margin-bottom:8px">
+                  <strong>第 {{ day.day_index + 1 }} 天 · {{ day.date }}</strong>
+                  <span class="day-tag">费用 {{ day.cost_delta >= 0 ? '+' : '' }}{{ money(day.cost_delta) }} · 时长 {{ day.time_after_minutes - day.time_before_minutes }} 分钟</span>
+                </div>
+                <div v-if="!day.items.length" class="tiny muted">没有条目变化（但当天可能调整了顺序或时间窗）。</div>
+                <div v-for="(item, idx) in day.items" :key="idx" class="diff-item" :class="item.kind">
+                  <div>
+                    <strong>{{ item.kind === 'added' ? '＋新增' : item.kind === 'removed' ? '－删除' : '～修改' }}</strong>
+                    · {{ item.title }}
+                    <span v-if="item.cost_delta"> · 费用 {{ item.cost_delta >= 0 ? '+' : '' }}{{ money(item.cost_delta) }}</span>
+                  </div>
+                  <div v-if="item.field_changes.length" class="tiny muted" style="margin-top:4px">
+                    <div v-for="fc in item.field_changes" :key="fc.field">{{ fc.label }}：{{ fc.before }} → {{ fc.after }}</div>
+                  </div>
+                  <div v-if="item.kind !== 'removed'" class="tiny muted" style="margin-top:4px">
+                    <button v-if="item.evidence_ids.length" class="evidence-link" @click="openEvidence(item.evidence_ids)">查看 {{ item.evidence_ids.length }} 条修改依据 ↗</button><span v-else>估算 / 无外部证据</span>
+                  </div>
+                  <trip-photo v-if="item.kind !== 'removed' && item.after && photoFor(item.after.id)" :photo="photoFor(item.after.id)" variant="sight" @select="openPhoto" @failed="photoFailed"></trip-photo>
+                </div>
+              </div>
+
+            </div>
+
+            <div v-if="displayVersion" class="card card-pad itinerary-card">
+              <div class="section-title">
+                <h2>{{ displayVersionTitle }}</h2>
+                <span class="hint" v-if="displayVersion.summary">{{ displayVersion.summary }}</span>
+              </div>
+              <div class="plan-total"><span>{{ budgetRange(displayVersion.budget) }}</span><button class="text-button" @click="resultTab = 'budget'">费用明细 →</button></div>
+              <div class="day-selector" aria-label="选择行程日期"><button v-for="day in itineraryDays" :key="day.day_index" :class="{active: selectedDay === day.day_index}" :aria-pressed="selectedDay === day.day_index" @click="selectedDay = day.day_index"><span>DAY {{ String(day.day_index + 1).padStart(2, '0') }}</span><strong>{{ day.date.slice(5).replace('-', ' / ') }}</strong><small>{{ day.window_start >= day.window_end ? '交通日 · 不安排游玩' : '游玩窗口 ' + timeOf(day.window_start) + '–' + timeOf(day.window_end) }}</small></button></div>
+              <div style="margin-top:14px" v-for="day in itineraryDays.filter(d => d.day_index === selectedDay)" :key="day.day_index" class="day">
+                <div class="day-head">
+                  <h3>{{ day.title || '第 ' + (day.day_index + 1) + ' 天' }}</h3>
+                  <span class="day-tag">{{ day.date }}</span><button v-if="!isSharedTrip" class="text-button" @click="openDayEditor" :disabled="busy">编辑当天安排 ↗</button>
+                  <span class="window">{{ day.window_start >= day.window_end ? '在途安排' : '可游玩 ' + timeOf(day.window_start) + '–' + timeOf(day.window_end) }}</span>
+                </div>
+                <div v-for="item in day.items" :key="item.id" class="item" :class="{'item-selected': selectedItemId === item.id}" :data-item-id="item.id" tabindex="0" @click="focusItineraryItem(item.id)" @keydown.enter.self="focusItineraryItem(item.id)" :aria-label="timeOf(item.start) + ' ' + item.title">
+                  <div class="item-time">{{ timeOf(item.start) }}<br />{{ timeOf(item.end) }}</div>
+                  <div class="item-icon">{{ itemIcon(item.type) }}</div>
+                  <div>
+                    <div class="item-title">{{ item.title }}<span class="fact" :class="item.fact_type">{{ factLabel(item.fact_type) }}</span></div>
+                    <div class="item-meta">
+                      {{ typeLabel(item.type) }}
+                      <span v-if="item.location && item.location.name"> · {{ item.location.name }}</span>
+                      <span v-if="item.notes"> · {{ item.notes }}</span>
+                    </div>
+                    <div class="source" v-if="item.cost_note">{{ item.cost_note }}</div><button v-if="item.evidence_ids && item.evidence_ids.length" class="evidence-link" @click="openEvidence(item.evidence_ids)">查看 {{ item.evidence_ids.length }} 条依据 ↗</button><span v-if="item.locked" class="locked-label">已锁定</span>
+                    <trip-photo v-if="photoFor(item.id)" :photo="photoFor(item.id)" variant="sight" @select="openPhoto" @failed="photoFailed"></trip-photo>
+                  </div>
+                  <div class="item-cost">{{ item.cost ? money(item.cost) : '—' }}</div>
+                </div>
+                <details v-if="day.alternatives && day.alternatives.length"><summary>当天备选 · {{ day.alternatives.length }} 项</summary><p class="tiny muted">实际路线或开放时段无法容纳，未计入当前行程与费用。</p><p v-for="item in day.alternatives" :key="item.id">{{ item.title }}</p></details>
+              </div>
+            </div>
+
+            <div v-if="activeIssues.length" class="card card-pad">
+              <div class="section-title"><h2>核验结论</h2><span class="hint">需要留意的安排与费用</span></div>
+              <div v-for="(issue, idx) in activeIssues" :key="idx" class="issue" :class="issue.severity">
+                <span class="sev">{{ issue.severity === 'error' ? '错误' : issue.severity === 'warning' ? '提醒' : '信息' }}</span>
+                <div>
+                  <div>{{ issue.message }}</div>
+                  <div class="tiny muted" v-if="issue.suggestion">建议：{{ issue.suggestion }}</div>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="!displayVersion && !(pending && pending.type === 'proposal_confirmation')" class="planning-empty card card-pad"><span class="empty-symbol">⌁</span><h3>{{ busy ? '正在为你的旅程寻找合适的安排' : '好行程，从对齐需求开始' }}</h3><p>{{ busy ? '执行记录会随任务更新。完成后，你可以查看方案、继续调整或导出保存。' : '继续补充旅行条件，准备好后点击开始规划。' }}</p><div class="empty-deliverables"><span>往返交通候选</span><span>每日可游玩窗口</span><span>全程费用与来源</span></div></div>
+          </template>
+
+
+        <template v-if="resultTab === 'recommendations'">
+            <section v-if="displayVersion && view.recommendations" class="card card-pad recommendations">
+              <div class="section-title"><h2>住哪里 · 吃什么</h2><span class="hint">地图位置候选 · 酒店房价须单独查询</span></div>
+              <h3>酒店推荐<span v-if="view.recommendations.hotel_booked" class="hint"> · 保留已订住宿</span></h3>
+              <div class="recommendation-grid" v-if="view.recommendations.hotels.length"><article v-for="hotel in view.recommendations.hotels" :key="hotel.name" class="recommendation-card"><strong>{{ hotel.name }}</strong><span v-if="hotel.selected" class="badge">行程住宿参考点 · 未预订</span><p>{{ hotel.address }}</p><div class="recommendation-price">{{ hotel.estimate_low == null ? '房价待查询' : money(hotel.estimate_low) + '–' + money(hotel.estimate_high) + ' / 间 / 晚（演示）' }}</div><small>{{ hotel.price_note }}</small><button v-if="hotel.evidence_id" class="evidence-link" @click="openEvidence([hotel.evidence_id])">{{ hotel.source }} ↗</button></article></div>
+              <p v-else class="muted">{{ view.recommendations.hotel_booked ? '沿用旅行条件中的已订酒店。' : '本次结果没有酒店位置候选，可在对话中要求重新查询酒店推荐。' }}</p>
+              <h3>餐厅推荐</h3><div class="recommendation-grid" v-if="view.recommendations.restaurants.length"><article v-for="restaurant in view.recommendations.restaurants" :key="restaurant.name" class="recommendation-card"><strong>{{ restaurant.name }}</strong><p>{{ restaurant.address }}</p><div class="recommendation-price">{{ money(restaurant.estimate_low) }}–{{ money(restaurant.estimate_high) }} / 人 / 餐</div><small>{{ restaurant.price_note }}；营业情况出发前核对</small><button v-if="restaurant.evidence_id" class="evidence-link" @click="openEvidence([restaurant.evidence_id])">{{ restaurant.source }} ↗</button></article></div>
+              <p v-else class="muted">本次结果没有餐厅位置候选，可在对话中要求重新查询餐厅推荐。</p>
+              <p class="card-note">餐费是明确标注的费用预留；酒店未取得报价时不显示估算房价。可在对话里指定酒店或餐厅，继续调整行程。</p>
+            </section>
+        </template>
+        <template v-if="resultTab === 'budget'"><section class="card card-pad" v-if="displayVersion"><span class="card-kicker">全组 · 人民币</span><h2 class="cost-headline">{{ budgetRange(displayVersion.budget) }}</h2><p class="muted">点估算 {{ money(displayVersion.budget.total) }} · 人均 {{ money(displayVersion.budget.per_person_total) }}</p><div class="cost-row" v-for="part in [{key:'transport_outbound',label:'去程交通'},{key:'transport_return',label:'返程交通'},{key:'accommodation',label:'住宿'},{key:'meals',label:'餐饮'},{key:'tickets',label:'门票与活动'},{key:'local_transport',label:'当地交通'},{key:'other',label:'其他'}]" :key="part.key"><span>{{ part.label }}</span><strong>{{ money(displayVersion.budget[part.key]) }}</strong></div><p v-if="displayVersion.budget.limit !== null" class="cost-limit">预算上限 {{ money(displayVersion.budget.limit) }} · 参考余量 {{ money(displayVersion.budget.remaining) }}</p><div class="banner" v-if="!displayVersion.budget.complete">尚有缺项：{{ displayVersion.budget.incomplete_reasons.join('；') }}。参考区间仅覆盖已计入项目。</div><h3>估算依据</h3><p v-for="note in (displayVersion.budget.assumptions || [])" :key="note" class="assumption">{{ note }}</p><button class="text-button" @click="navigate('evidence')">查看价格和资料来源 →</button></section></template>
+          <template v-if="resultTab === 'transport'">
+            <div class="map-day-tabs" aria-label="筛选往返交通"><button v-for="mode in [{id:'all',label:'全部'},{id:'flight_direct',label:'航空直达'},{id:'train_direct',label:'铁路直达'},{id:'flight_transfer',label:'航空中转'},{id:'train_transfer',label:'铁路中转'},{id:'air_rail',label:'空铁联合'}]" :key="mode.id" class="btn small" :class="{primary: transportMode === mode.id}" @click="transportMode = mode.id">{{ mode.label }}</button></div>
+            <label class="tiny muted">预算筛选 <select v-model="candidateBudget"><option value="all">全部可评估方案（超支项单列）</option><option value="within">预算预筛内</option><option value="unknown">费用待核实</option><option value="over">已知预留超支</option></select></label>
+            <div class="card card-pad" v-if="outboundPlan || returnPlan">
+              <div class="banner" v-if="offlineTransport">当前交通为离线固定样例，不是实时报价；真实联调需配置交通数据源。</div>
+              <div class="split" style="margin-top:12px">
+                <div>
+                  <div class="section-title"><h2>去程候选</h2><span class="hint">{{ outboundPlan ? outboundPlan.provider_mode : '—' }}</span></div>
+                  <p class="tiny muted">{{ transportAudit(outboundPlan) }}</p>
+                  <p class="tiny muted" v-if="candidatePages.outbound?.run_id">已查完整候选：{{ candidatePages.outbound.total }} 个；当前第 {{ Math.floor(candidatePages.outbound.offset / 20) + 1 }} 页。{{ candidatePages.outbound.stale ? '条件已改变，请重新规划后查看新结果。' : '' }}</p>
+                  <p class="tiny muted" v-if="candidateErrors.outbound">{{ candidateErrors.outbound }}</p>
+                  <div v-if="candidatePages.outbound?.run_id" class="map-day-tabs"><button class="btn small" :disabled="candidateLoading.outbound || !candidatePages.outbound.offset" @click="loadCandidates('outbound',-20)">上一页</button><button class="btn small" :disabled="candidateLoading.outbound || candidatePages.outbound.offset+20 >= candidatePages.outbound.total" @click="loadCandidates('outbound',20)">下一页</button></div>
+                  <p v-if="candidateLoading.outbound" class="tiny muted">正在读取候选…</p>
+                  <p v-if="candidatePages.outbound?.run_id && !candidatePages.outbound.items.length && !candidateLoading.outbound" class="tiny muted">当前筛选在本次已查范围内暂无候选；请查看查询覆盖范围或费用待核实项。</p>
+                  <details v-if="candidatePages.outbound?.coverage?.length"><summary>查看本次查询覆盖范围</summary><p v-for="(entry,i) in candidatePages.outbound.coverage" :key="i" class="tiny muted">{{ coverageText(entry) }}</p></details>
+                  <div v-for="opt in optionsOf(outboundPlan)" :key="opt.id" class="option" :class="{recommended: outboundPlan.recommended_id === opt.id}">
+                    <div class="option-head">
+                      <strong>{{ optionTitle(opt) }}</strong>
+                      <span class="badge" v-if="outboundPlan.recommended_id === opt.id">推荐</span>
+                      <span class="badge" v-for="tag in opt.tags" :key="tag">{{ tag }}</span>
+                      <span class="badge" v-if="opt.price_is_estimate">费用估算</span><span class="badge" v-if="opt.transfers > 0">自行衔接</span><span class="price">干线 {{ money(opt.group_price) }}</span>
+                    </div>
+                    <div class="tiny muted">{{ opt.origin_connector || opt.destination_connector ? '城市间全程' : '班次全程' }} {{ minutesText(intercityMinutes(opt)) }} · 换乘 {{ opt.transfers }} 次 · {{ opt.bookable ? '余票满足' : '余票/报价不完整' }}</div>
+                    <div class="segment" v-for="seg in opt.segments" :key="seg.id">
+                      {{ modeLabel(seg.mode) }} {{ seg.code }} · {{ seg.from_station }} {{ dateTime(seg.depart) }} → {{ seg.to_station }} {{ dateTime(seg.arrive) }} · ¥{{ seg.price_per_person }}/人<span v-if="seg.cabin"> · {{ seg.cabin }}</span>
+                    </div>
+                    <div class="tiny muted" v-if="opt.origin_connector">{{ surfaceText(opt.origin_connector) }} · 城市参考点出发 {{ dateTime(opt.city_departure_time) }}</div>
+                    <div class="tiny muted" v-if="opt.destination_connector">{{ surfaceText(opt.destination_connector) }} · 到达城市参考点 {{ dateTime(opt.arrival_time) }}</div>
+                    <div class="tiny muted" v-if="candidateBudgetText(opt)">{{ candidateBudgetText(opt) }}</div>
+                    <div class="tiny muted" v-if="opt.availability_note">{{ opt.availability_note }}</div>
+                    <p v-for="(block, index) in (opt.blocking || [])" :key="index" class="tiny muted">{{ block.message }}</p>
+                  </div>
+                  <div v-if="rejectedOf(outboundPlan).length" class="tiny muted">已排除 {{ rejectedOf(outboundPlan).length }} 个不满足约束的方案（时间窗/余票/换乘）。</div>
+                </div>
+                <div>
+                  <div class="section-title"><h2>返程候选</h2><span class="hint">{{ returnPlan ? returnPlan.provider_mode : '—' }}</span></div>
+                  <p class="tiny muted">{{ transportAudit(returnPlan) }}</p>
+                  <p class="tiny muted" v-if="candidatePages.return?.run_id">已查完整候选：{{ candidatePages.return.total }} 个；当前第 {{ Math.floor(candidatePages.return.offset / 20) + 1 }} 页。{{ candidatePages.return.stale ? '条件已改变，请重新规划后查看新结果。' : '' }}</p>
+                  <p class="tiny muted" v-if="candidateErrors.return">{{ candidateErrors.return }}</p>
+                  <div v-if="candidatePages.return?.run_id" class="map-day-tabs"><button class="btn small" :disabled="candidateLoading.return || !candidatePages.return.offset" @click="loadCandidates('return',-20)">上一页</button><button class="btn small" :disabled="candidateLoading.return || candidatePages.return.offset+20 >= candidatePages.return.total" @click="loadCandidates('return',20)">下一页</button></div>
+                  <p v-if="candidateLoading.return" class="tiny muted">正在读取候选…</p>
+                  <p v-if="candidatePages.return?.run_id && !candidatePages.return.items.length && !candidateLoading.return" class="tiny muted">当前筛选在本次已查范围内暂无候选；请查看查询覆盖范围或费用待核实项。</p>
+                  <details v-if="candidatePages.return?.coverage?.length"><summary>查看本次查询覆盖范围</summary><p v-for="(entry,i) in candidatePages.return.coverage" :key="i" class="tiny muted">{{ coverageText(entry) }}</p></details>
+                  <div v-for="opt in optionsOf(returnPlan)" :key="opt.id" class="option" :class="{recommended: returnPlan.recommended_id === opt.id}">
+                    <div class="option-head">
+                      <strong>{{ optionTitle(opt) }}</strong>
+                      <span class="badge" v-if="returnPlan.recommended_id === opt.id">推荐</span>
+                      <span class="badge" v-for="tag in opt.tags" :key="tag">{{ tag }}</span>
+                      <span class="badge" v-if="opt.price_is_estimate">费用估算</span><span class="badge" v-if="opt.transfers > 0">自行衔接</span><span class="price">干线 {{ money(opt.group_price) }}</span>
+                    </div>
+                    <div class="tiny muted">{{ opt.origin_connector || opt.destination_connector ? '城市间全程' : '班次全程' }} {{ minutesText(intercityMinutes(opt)) }} · 换乘 {{ opt.transfers }} 次</div>
+                    <div class="segment" v-for="seg in opt.segments" :key="seg.id">
+                      {{ modeLabel(seg.mode) }} {{ seg.code }} · {{ seg.from_station }} {{ dateTime(seg.depart) }} → {{ seg.to_station }} {{ dateTime(seg.arrive) }} · ¥{{ seg.price_per_person }}/人<span v-if="seg.cabin"> · {{ seg.cabin }}</span>
+                    </div>
+                    <div class="tiny muted" v-if="opt.origin_connector">{{ surfaceText(opt.origin_connector) }} · 城市参考点出发 {{ dateTime(opt.city_departure_time) }}</div>
+                    <div class="tiny muted" v-if="opt.destination_connector">{{ surfaceText(opt.destination_connector) }} · 到达城市参考点 {{ dateTime(opt.arrival_time) }}</div>
+                    <div class="tiny muted" v-if="candidateBudgetText(opt)">{{ candidateBudgetText(opt) }}</div>
+                    <div class="tiny muted" v-if="opt.availability_note">{{ opt.availability_note }}</div>
+                  </div>
+                  <div v-if="rejectedOf(returnPlan).length" class="tiny muted">已排除 {{ rejectedOf(returnPlan).length }} 个不满足约束的方案。</div>
+                </div>
+              </div>
+              <div class="tiny muted" style="margin-top:10px">推荐与完整候选分别展示；覆盖范围受数据源及本轮查询限制。预算预筛包含基础消费预留，最终以完整行程核验为准。</div>
+            </div>
+            <div v-else class="card card-pad empty">确认需求并完成交通查询后，这里会显示往返候选、班次全程耗时与排除原因。</div>
+          </template>
+
+
+      </div></section>
+      <aside v-if="hasPlan && showPlan && routePanelOpen && resultTab !== 'map'" class="route-pane" aria-label="行程路线地图">
+        <header class="route-heading"><div><span class="card-kicker">跟着行程，看见路线</span><h2>路线地图</h2></div><button class="icon-button" @click="toggleRoutePanel" aria-label="收起路线地图">×</button></header>
+        <nav class="route-day-tabs" aria-label="地图日期"><button v-for="day in itineraryDays" :key="day.day_index" :class="{active:selectedDay === day.day_index}" :aria-pressed="selectedDay === day.day_index" @click="selectedDay = day.day_index">第{{ day.day_index + 1 }}天</button></nav>
+        <div class="route-map-area"><trip-map v-if="selectedItineraryDay" :items="selectedItineraryDay.items" :selected-id="selectedItemId" @select="focusItineraryItem($event, true)"></trip-map></div>
+        <div class="route-overview"><div class="route-overview-title"><strong>第 {{ selectedDay + 1 }} 天 · {{ routePlaces.length }} 个地点</strong><button class="text-button" @click="resultTab = 'map'">展开地图 ↗</button></div><p v-if="!selectedRoutePlace">点击地点卡片或地图标记，查看对应安排。</p><div v-else class="route-selected-place"><strong>{{ selectedRoutePlace.title }}</strong><span>{{ timeOf(selectedRoutePlace.start) }}–{{ timeOf(selectedRoutePlace.end) }} · {{ typeLabel(selectedRoutePlace.type) }}</span><p>{{ selectedRoutePlace.location.name }}</p><button class="text-button" @click="focusItineraryItem(selectedRoutePlace.id, true)">定位到行程 →</button></div></div>
+        <button v-if="displayVersion?.budget" class="route-budget" @click="resultTab = 'budget'"><span><small>{{ displayVersion.budget.complete ? '全程费用参考' : '已计入部分费用' }}</small><strong>{{ money(displayVersion.budget.total) }}</strong></span><span class="route-budget-detail">{{ displayVersion.budget.limit != null ? '预算 ' + money(displayVersion.budget.limit) : '查看费用明细' }}<span>查看明细 →</span></span></button>
+      </aside>
+    </main>
+  </div>
+  <div v-if="drawerOpen && view" class="drawer-backdrop" @click.self="drawerOpen = false"><aside class="detail-drawer" role="dialog" aria-modal="true" :aria-label="activeTab === 'requirements' ? '旅行条件' : activeSection.label"><header class="drawer-header"><h2>{{ activeTab === 'requirements' ? '旅行条件' : activeSection.label }}</h2><button class="icon-button" @click="drawerOpen = false; showReqEdit = false" aria-label="关闭详情">×</button></header><nav class="drawer-tabs"><button v-for="item in navigation.filter(item => ['guide','memory','evidence','events'].includes(item.id))" :key="item.id" :class="{active: activeTab === item.id}" @click="navigate(item.id)">{{ {guide:'资料',memory:'偏好',evidence:'来源',events:'运行详情'}[item.id] }}</button></nav><div class="drawer-content">
+<section class="card card-pad" v-if="activeTab === 'requirements'"><p class="muted">{{ canEditRequirements ? '可以修改下方条件，也可以直接在对话里补充。' : '条件已用于当前方案。需要调整时，请在对话里说明。' }}</p><fieldset :disabled="!canEditRequirements || busy" class="requirements-fields">              <div class="form-grid">
+                <div class="field"><label>出发地</label><input v-model="reqForm.origin_city" /></div>
+                <div class="field"><label>目的地</label><input v-model="reqForm.destination_city" /></div>
+                <div class="field"><label>出发日期</label><input type="date" v-model="reqForm.start_date" /></div>
+                <div class="field"><label>返程日期</label><input type="date" v-model="reqForm.end_date" /></div>
+                <div class="field"><label>最早出发（发车／起飞）</label><input type="time" v-model="reqForm.earliest_time" /></div>
+                <div class="field"><label>最晚返回（到站／落地）</label><input type="time" v-model="reqForm.latest_time" /></div>
+                <div class="field"><label>成人</label><input type="number" v-model.number="reqForm.adults" /></div>
+                <div class="field"><label>儿童</label><input type="number" v-model.number="reqForm.children" /></div>
+                <div class="field"><label>预算方式</label><select v-model="reqForm.budget_mode"><option value="estimate">帮我估算</option><option value="known">已有预算上限</option></select></div>
+                <div class="field" v-if="reqForm.budget_mode === 'known'"><label>预算上限</label><input type="number" min="1" v-model.number="reqForm.budget" /></div>
+                <div class="field" v-if="reqForm.budget_mode === 'known'"><label>预算口径</label><select v-model="reqForm.budget_scope"><option value="total">总额</option><option value="per_person">人均</option></select></div>
+                <div class="field"><label>消费标准</label><select v-model="reqForm.spending_style"><option value="economy">经济</option><option value="standard">适中</option><option value="comfort">舒适</option></select></div>
+                <div class="field"><label>干线换乘限制</label><select v-model="reqForm.max_transfers"><option value="">不设限制（按本次查询范围搜索）</option><option :value="0">仅直达</option><option :value="1">最多1次</option><option :value="2">最多2次</option><option :value="3">最多3次</option></select></div>
+                <div class="field"><label>市内出行</label><select v-model="reqForm.local_transport_preference"><option value="balanced">综合比较公交地铁、步行和打车</option><option value="public">公交地铁优先</option><option value="taxi">打车优先</option><option value="walk">步行优先</option></select></div>
+                <div class="field"><label>房间数</label><input type="number" min="1" max="20" v-model.number="reqForm.accommodation_rooms" placeholder="按2人一间估算" /></div>
+                <div class="field full"><label>兴趣</label><input v-model="reqForm.interests" /></div>
+                <div class="field"><label>酒店名称</label><input v-model="reqForm.hotel_name" /></div>
+                <div class="field"><label>酒店地址</label><input v-model="reqForm.hotel_address" /></div>
+                <div class="field"><label>酒店总价</label><input type="number" v-model.number="reqForm.hotel_total" /></div>
+              </div>
+<div class="actions" v-if="canEditRequirements"><button class="btn primary" @click="saveRequirements" :disabled="busy">保存条件，不立即规划</button></div></fieldset></section>          <template v-if="activeTab === 'evidence'">
+            <div class="card card-pad">
+              <div class="section-title">
+                <h2>证据与来源</h2><button v-if="focusedEvidence.length" class="btn small" @click="focusedEvidence = []">显示全部资料</button>
+                <select v-model="evidenceFilter" style="padding:6px 9px;border:1px solid var(--line);border-radius:8px">
+                  <option value="all">全部</option>
+                  <option value="ok">成功</option>
+                  <option value="failed">失败</option>
+                  <option value="document">用户文档</option>
+                  <option value="poi">景点</option>
+                  <option value="transport">交通</option>
+                </select>
+              </div>
+              <div v-for="ev in filteredEvidence" :key="ev.id" class="evidence" :class="{failed: ev.status === 'failed'}">
+                <div class="evidence-head">
+                  <strong>{{ ev.title }}</strong>
+                  <span class="badge" :class="ev.status === 'failed' ? 'danger' : 'ok'">{{ ev.status }}</span>
+                  <span class="fact" :class="ev.fact_type">{{ factLabel(ev.fact_type) }}</span>
+                  <span class="tiny muted">{{ ev.kind }} · {{ ev.source_name }}</span>
+                  <span class="tiny muted" style="margin-left:auto">{{ dateTime(ev.retrieved_at) }}</span>
+                </div>
+                <div style="margin-top:5px">{{ ev.summary }}</div>
+                <div class="source" v-if="ev.citation">引用：{{ ev.citation }}<span v-if="ev.stale">（时效降低）</span></div>
+                <div class="issue error" v-if="ev.failure_message" style="margin-top:6px">失败原因：{{ ev.failure_code }} · {{ ev.failure_message }}</div>
+                <a v-if="ev.source_url" :href="ev.source_url" target="_blank" rel="noreferrer" class="tiny">来源页面 ↗</a>
+              </div>
+              <div v-if="!filteredEvidence.length" class="empty">暂无匹配证据。</div>
+              <div class="tiny muted" style="margin-top:10px">用户攻略中的描述标记为“用户文档主张”，不因为进入向量/检索库就视为已核验事实。</div>
+            </div>
+          </template>
+
+          <template v-if="activeTab === 'events'">
+            <div v-if="!isSharedTrip && view?.business_tasks?.length" class="card card-pad">
+              <div class="section-title"><h2>规划任务链路</h2></div>
+              <label>查看任务
+                <select v-model="traceTaskId" @change="taskTrace=null; loadTaskTrace()">
+                  <option value="">请选择</option>
+                  <option v-for="task in view.business_tasks" :key="task.id" :value="task.id">
+                    {{ dateTime(task.created_at) }} · {{ task.kind }} · {{ task.status }}
+                  </option>
+                </select>
+              </label>
+              <p v-if="traceError" class="chat-error" role="alert">{{ traceError }}</p>
+              <template v-if="taskTrace">
+                <p>排队 {{ traceDuration(taskTrace.task.queue_ms) }} · 执行 {{ traceDuration(taskTrace.task.execution_ms) }}
+                  · 投递 {{ taskTrace.task.publish_attempts }} 次 · 执行代次 {{ taskTrace.task.execution_generation }}</p>
+                <p v-for="event in slowestTrace" :key="event.id">
+                  {{ event.phase==='node_finished'?'最慢节点':'最慢工具' }}：{{ event.name }} · {{ traceDuration(event.duration_ms) }}
+                </p>
+                <p v-if="!taskTrace.services.length" class="muted">未记录模型或外部服务调用。</p>
+                <div v-for="service in taskTrace.services" :key="service.service">
+                  <strong>{{ service.service }}</strong>：{{ service.calls }} 次请求，{{ service.failed }} 次失败
+                  <span v-if="service.unresolved">，{{ service.unresolved }} 次结果未确认</span>
+                  <span v-if="service.input_tokens!=null"> · 输入 {{ service.input_tokens }} / 输出 {{ service.output_tokens }} tokens（{{ service.usage_reported_calls }} 次返回用量）</span>
+                  <span v-if="service.reserved_credits!=null"> · 预留 {{ service.reserved_credits }} 积分</span>
+                  <span v-if="service.estimated_cny!=null"> · {{ service.priced_calls }}/{{ service.calls }} 次有费用估算：¥{{ Number(service.estimated_cny).toFixed(6) }}</span>
+                  <span v-else> · 未取得账单或配置估算单价</span>
+                </div>
+                <details v-if="taskTrace.recent_calls.length">
+                  <summary>查看最近的外部调用</summary>
+                  <div v-for="(call,index) in taskTrace.recent_calls" :key="index" class="tiny">
+                    {{ call.service }} / {{ call.operation }} · {{ call.outcome }} · {{ traceDuration(call.duration_ms) }}<span v-if="call.error_code"> · {{ call.error_code }}</span>
+                  </div>
+                </details>
+                <details open>
+                  <summary>查看时间线<span v-if="taskTrace.events_truncated">（最近 300 条）</span></summary>
+                  <div v-for="event in taskTrace.events" :key="event.id" class="tiny">
+                    {{ dateTime(event.occurred_at) }} · {{ tracePhase(event) }}<span v-if="event.name"> / {{ event.name }}</span>
+                    <span v-if="event.generation"> · 第 {{ event.generation }} 代</span><span v-if="event.duration_ms!=null"> · {{ traceDuration(event.duration_ms) }}</span><span v-if="event.outcome"> · {{ event.outcome }}</span>
+                  </div>
+                </details>
+              </template>
+            </div>
+            <div class="card card-pad">
+              <div class="section-title"><h2>执行记录</h2><span class="hint">角色 · 工具 · 状态 · 证据；不展示模型私有思考</span></div>
+              <div class="scroll-list">
+                <div v-for="ev in events" :key="ev.id" class="event">
+                  <div class="event-seq">{{ ev.seq }}</div>
+                  <div class="event-agent">{{ ev.agent }}</div>
+                  <div>
+                    <div>{{ ev.summary }}</div>
+                    <div class="tiny muted">{{ ev.event_type }} · {{ dateTime(ev.created_at) }}<span v-if="ev.duration_ms !== null"> · {{ ev.duration_ms }}ms</span></div>
+                    <details class="raw" v-if="hasPayload(ev)">
+                      <summary>查看记录数据</summary>
+                      <pre class="raw">{{ pretty(ev.payload) }}</pre>
+                    </details>
+                  </div>
+                  <div class="event-status" :class="ev.status">{{ ev.status }}</div>
+                </div>
+                <div v-if="!events.length" class="empty">暂无执行记录。</div>
+              </div>
+              <div class="actions end" style="margin-top:8px"><button class="btn small ghost" @click="loadEvents">刷新记录</button></div>
+            </div>
+          </template>
+
+          <template v-if="activeTab === 'guide'">
+            <div class="card card-pad">
+              <div class="section-title"><h2>用户攻略 / 资料</h2><span class="hint">短攻略全文读取；长攻略按检索定位原文</span></div>
+              <div class="form-grid">
+                <div class="field"><label>标题</label><input v-model="docForm.title" /></div>
+                <div class="field"><label>发布日期</label><input type="date" v-model="docForm.published_at" /></div>
+                <div class="field full"><label>正文</label><textarea v-model="docForm.content" rows="7" placeholder="粘贴攻略内容，或上传 .txt/.md 文件"></textarea></div>
+              </div>
+              <div class="actions" style="margin-top:10px">
+                <button class="btn primary small" @click="addDocument" :disabled="busy || !docForm.content.trim()">保存资料</button>
+                <button class="btn small" @click="loadDemoGuide">载入测试攻略（杭州样例）</button>
+                <label class="btn small" style="position:relative;overflow:hidden">
+                  上传文件<input type="file" accept=".txt,.md,.markdown" @change="uploadDocument" style="position:absolute;inset:0;opacity:0;cursor:pointer" />
+                </label>
+              </div>
+              <div class="tiny muted" style="margin-top:6px">上传和粘贴的攻略只进入本次旅行资料库，不与其它旅行共享。</div>
+
+              <div style="margin-top:14px">
+                <div class="section-title"><h2>本次资料</h2><span class="hint">{{ view.documents.length }} 份</span></div>
+                <table class="table" v-if="view.documents.length">
+                  <thead><tr><th>标题</th><th>来源</th><th>发布日期</th><th>片段</th><th></th></tr></thead>
+                  <tbody>
+                    <tr v-for="doc in view.documents" :key="doc.id">
+                      <td>{{ doc.title }}</td><td>{{ doc.source }}</td><td>{{ doc.published_at || '未知' }}</td><td>{{ doc.chunk_count }}</td>
+                      <td><button class="btn small" @click="reviewDocument(doc.id)" :disabled="busy">评审</button></td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div v-else class="empty">还没有资料。可载入测试攻略（杭州样例）测试评审。</div>
+              </div>
+
+              <div v-if="review" style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px">
+                <div class="section-title"><h2>评审结果</h2><span class="hint">{{ review.mode }}</span></div>
+                <div class="banner" v-if="review.stale_warning">{{ review.stale_warning }}</div>
+                <p>{{ review.summary }}</p>
+                <div class="review-col">
+                  <div class="review-box keeps"><h4>值得保留</h4>
+                    <div v-for="(it, i) in review.keeps" :key="'k'+i" class="review-item">{{ it.text }}<div class="citations">{{ (it.citations || []).join('；') }}</div></div>
+                    <div v-if="!review.keeps.length" class="tiny muted">无。</div>
+                  </div>
+                  <div class="review-box problems"><h4>可能的问题</h4>
+                    <div v-for="(it, i) in review.problems" :key="'p'+i" class="review-item">{{ it.text }}<div class="citations">{{ (it.citations || []).join('；') }}</div></div>
+                    <div v-if="!review.problems.length" class="tiny muted">无。</div>
+                  </div>
+                  <div class="review-box verify"><h4>待核实</h4>
+                    <div v-for="(it, i) in review.to_verify" :key="'v'+i" class="review-item">{{ it.text }}<div class="citations">{{ (it.citations || []).join('；') }}</div></div>
+                    <div v-if="!review.to_verify.length" class="tiny muted">无。</div>
+                  </div>
+                  <div class="review-box"><h4>建议修改</h4>
+                    <div v-for="(it, i) in review.suggestions" :key="'s'+i" class="review-item">{{ it.text }}</div>
+                    <div v-if="!review.suggestions.length" class="tiny muted">无。</div>
+                  </div>
+                </div>
+                <div class="tiny muted" style="margin-top:8px">评审不会自动覆盖攻略或已确认行程；如需应用，请在对话里说明要调整哪一天。</div>
+              </div>
+            </div>
+          </template>
+
+          <template v-if="activeTab === 'memory'">
+            <div class="card card-pad">
+              <div class="section-title"><h2>长期偏好</h2><span class="hint">用户明确同意后才生效</span></div>
+              <div class="banner info" style="margin-bottom:10px">“这次酒店已订好”只属于本次旅行，不会进入长期偏好。</div>
+              <div class="split">
+                <div>
+                  <h4 style="margin:0 0 8px">待确认</h4>
+                  <div v-for="m in view.memories.pending" :key="m.id" class="evidence">
+                    <div><strong>{{ labelOfKey(m.key) }}</strong>：{{ m.value }}</div>
+                    <div class="tiny muted">{{ memoryMeta(m) }} · 来源：{{ m.source_text || '—' }}</div>
+                    <div class="actions" style="margin-top:7px">
+                      <button class="btn small primary" @click="confirmMemory(m.id)">记住</button>
+                      <button class="btn small ghost" @click="rejectMemory(m.id)">不要</button>
+                    </div>
+                  </div>
+                  <div v-if="!view.memories.pending.length" class="tiny muted">没有待确认偏好。</div>
+                </div>
+                <div>
+                  <h4 style="margin:0 0 8px">已生效</h4>
+                  <div v-for="m in view.memories.confirmed" :key="m.id" class="evidence">
+                    <div><strong>{{ labelOfKey(m.key) }}</strong>：{{ m.value }}</div>
+                    <div class="tiny muted">{{ memoryMeta(m) }}</div>
+                    <div class="actions" style="margin-top:7px">
+                      <button class="btn small ghost" @click="editMemory(m)">修改</button>
+                      <button class="btn small ghost" @click="deleteMemory(m)">删除</button>
+                    </div>
+                  </div>
+                  <div v-if="!view.memories.confirmed.length" class="tiny muted">暂无。</div>
+                  <div v-for="m in view.memories.expired" :key="m.id" class="evidence">
+                    <div><strong>{{ labelOfKey(m.key) }}</strong>：{{ m.value }}（已过期）</div>
+                    <button class="btn small ghost" @click="deleteMemory(m)">删除</button>
+                  </div>
+                </div>
+              </div>
+              <div class="field" style="margin-top:14px">
+                <label>手动保存一条长期偏好</label>
+                <div class="actions">
+                  <input v-model="memoryForm.key" placeholder="pace / interest" style="flex:1;padding:9px;border:1px solid var(--line);border-radius:9px" />
+                  <input v-model="memoryForm.value" placeholder="轻松节奏 / 自然景观" style="flex:2;padding:9px;border:1px solid var(--line);border-radius:9px" />
+                  <button class="btn small" @click="saveMemory">记住</button>
+                </div>
+              </div>
+            </div>
+          </template></div></aside></div>
+  <div v-if="exportOpen" class="export-backdrop" @click.self="!exporting && (exportOpen = false)"><section class="export-dialog" role="dialog" aria-modal="true" aria-label="导出行程"><header><div><span class="card-kicker">把旅行带在身边</span><h2>导出你的行程</h2></div><button class="icon-button" @click="exportOpen = false" :disabled="exporting" aria-label="关闭导出">×</button></header><p class="muted">导出会保存这份行程，之后仍可继续查看、修改和重新导出。</p><p v-if="conditionUpdates.count" class="chat-error">当前方案尚未应用最新条件。请先更新方案，或在条件区放弃尚未应用的修改，再导出。</p><div class="export-options"><button @click="downloadExport('pdf')" :disabled="exporting || planning || conditionUpdates.count > 0"><span>PDF</span><strong>PDF 文档</strong><small>清晰的多页排版，适合打印和保存</small></button><button @click="downloadExport('png')" :disabled="exporting || planning || conditionUpdates.count > 0"><span>PNG</span><strong>行程长图</strong><small>完整每日安排，方便分享给同行人</small></button></div><p v-if="exporting" class="export-progress" role="status"><span class="spinner"></span> 正在生成文件，请稍候…</p><p v-if="exportError" class="chat-error" role="alert">{{ exportError }}</p><p class="export-footnote">包含每日行程、往返交通、费用和出行提醒。</p></section></div>
+  <div v-if="selectedPhoto" class="photo-backdrop" @click.self="selectedPhoto = null"><section class="photo-dialog" ref="photoDialog" role="dialog" aria-modal="true" :aria-label="selectedPhoto.label + '配图大图'" tabindex="-1" @keydown.esc="selectedPhoto = null"><header><h2>{{ selectedPhoto.label }}</h2><button class="icon-button" @click="selectedPhoto = null" aria-label="关闭配图大图">×</button></header><img v-if="!largePhotoFailed" :src="selectedPhoto.regular" :alt="selectedPhoto.alt" @error="largePhotoFailed = true" /><p v-else class="photo-unavailable">大图暂时无法加载，可通过下方来源链接查看。</p><footer><p>{{ selectedPhoto.notice }}</p><p>摄影 <a :href="selectedPhoto.photographer_url" target="_blank" rel="noopener noreferrer">{{ selectedPhoto.photographer }}</a> / <a :href="selectedPhoto.source_url" target="_blank" rel="noopener noreferrer">Unsplash · 查看来源 ↗</a></p></footer></section></div>
+  <div v-if="editorOpen" class="editor-backdrop"><section class="day-editor" role="dialog" aria-modal="true" aria-label="编辑当天安排"><header><div><h2>编辑当天安排</h2><p>调整时间、费用，或添加和删除景点；交通与锁定安排保留。</p></div><button class="icon-button" @click="editorOpen = false" :disabled="editorSaving" aria-label="关闭行程编辑">×</button></header><div class="editor-body"><div class="editor-fields"><div v-for="(item,index) in editorItems" :key="item.id || 'new'+index" class="editor-item"><strong>{{ item.title }}</strong><small v-if="!editableItem(item)">交通 / 酒店 / 锁定安排</small><div class="editor-row"><label>开始<input type="time" v-model="item.startTime" :disabled="!editableItem(item) || editorSaving" /></label><label>结束<input type="time" v-model="item.endTime" :disabled="!editableItem(item) || editorSaving" /></label><label>全组费用<input type="number" min="0" step="1" v-model="item.cost" :disabled="!editableItem(item) || editorSaving" /></label><button v-if="editableItem(item)" class="text-button" @click="editorItems.splice(index,1)" :disabled="editorSaving">删除</button></div></div><div class="editor-add"><label>添加景点<select v-model="newPoi"><option value="">从本次已查询景点中选择</option><option v-for="poi in poiCandidates" :key="poi.evidence_id" :value="poi.evidence_id">{{ poi.name }}</option></select></label><button class="btn" @click="addEditorPoi" :disabled="!newPoi || editorSaving">＋ 添加</button></div><p class="muted">新景点需设置合适的时间；想查询其他景点，也可以继续在对话中提出。</p></div><aside><trip-map :items="editorMapItems"></trip-map><p>当天条目费用 {{ money(editorDayTotal) }}</p><p class="muted">保存后重算全程费用；酒店和跨城交通仍在费用明细中单独计入。</p></aside></div><footer><p v-if="editorError" class="chat-error" role="alert">{{ editorError }}</p><button class="btn ghost" @click="editorOpen = false" :disabled="editorSaving">取消</button><button class="btn primary" @click="saveDayEditor" :disabled="editorSaving">{{ editorSaving ? '正在保存…' : '保存并更新行程' }}</button></footer></section></div>
+  <div v-if="notice" role="status" class="notice" :class="noticeType">{{ notice }}</div>
+</div></div>
+<script src="/static/app.js?v=planning-trace"></script>
+</body>
+</html>
+
+

@@ -1,0 +1,35 @@
+rule_files: [alerts.yml]
+evaluation_interval: 5s
+tests:
+  - interval: 5s
+    input_series:
+      - series: 'up{job="xingjian",instance="java:9081"}'
+        values: '1 0x12 1x6'
+    alert_rule_test:
+      - eval_time: 25s
+        alertname: TravelMetricsUnavailable
+        exp_alerts: []
+      - eval_time: 40s
+        alertname: TravelMetricsUnavailable
+        exp_alerts:
+          - exp_labels: {job: xingjian, instance: 'java:9081', severity: critical}
+            exp_annotations: {summary: "Cannot scrape the travel service"}
+      - eval_time: 1m20s
+        alertname: TravelMetricsUnavailable
+        exp_alerts: []
+  - interval: 5s
+    input_series:
+      - series: 'travel_planning_oldest_queued_seconds{job="xingjian",instance="java:9081"}'
+        values: '0 125x13 0x5'
+    alert_rule_test:
+      - eval_time: 50s
+        alertname: TravelPlanningBacklog
+        exp_alerts: []
+      - eval_time: 1m10s
+        alertname: TravelPlanningBacklog
+        exp_alerts:
+          - exp_labels: {job: xingjian, instance: 'java:9081', severity: warning}
+            exp_annotations: {summary: "A task has been queued for more than two minutes"}
+      - eval_time: 1m20s
+        alertname: TravelPlanningBacklog
+        exp_alerts: []

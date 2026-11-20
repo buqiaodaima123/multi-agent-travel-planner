@@ -1,0 +1,31 @@
+groups:
+  - name: planning
+    rules:
+      - alert: TravelMetricsUnavailable
+        expr: up{job="xingjian"} == 0
+        for: 30s
+        labels: {severity: critical}
+        annotations: {summary: "Cannot scrape the travel service"}
+      - alert: TravelMetricsStale
+        expr: (time() - travel_monitor_snapshot_timestamp_seconds{job="xingjian"} > 60) or absent(travel_monitor_snapshot_timestamp_seconds{job="xingjian"})
+        for: 30s
+        labels: {severity: warning}
+        annotations: {summary: "Planning metrics are not refreshing"}
+      - alert: TravelPlanningBacklog
+        expr: travel_planning_oldest_queued_seconds{job="xingjian"} > 120
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "A task has been queued for more than two minutes"}
+      - alert: TravelExpiredWorkerLeases
+        expr: travel_planning_expired{job="xingjian"} > 0
+        for: 45s
+        labels: {severity: warning}
+        annotations: {summary: "Expired Worker leases have not been reclaimed"}
+      - alert: TravelPlanningFailureRatio
+        expr: |
+          sum(travel_planning_finished_last_hour{job="xingjian",outcome=~"failed|interrupted|timed_out"})
+          / clamp_min(sum(travel_planning_finished_last_hour{job="xingjian",outcome!="cancelled"}),1) > 0.25
+          and sum(travel_planning_finished_last_hour{job="xingjian",outcome!="cancelled"}) >= 10
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "More than 25% of recent planning tasks failed"}

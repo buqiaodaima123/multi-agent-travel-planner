@@ -1,0 +1,224 @@
+x-service: &service
+  restart: unless-stopped
+  init: true
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+x-python: &python
+  <<: *service
+  image: xingjian-agent:${TRAVEL_RELEASE:-local}
+  networks: [app]
+  env_file:
+    - path: ${TRAVEL_PROVIDER_ENV_FILE:-./providers.env}
+      required: false
+      format: raw
+  environment: &python-env
+    HOME: /run/travel
+    TRAVEL_AUTH_MODE: internal
+    TRAVEL_INTERNAL_SECRET: ${TRAVEL_INTERNAL_SECRET:?Set an independent internal secret}
+    TRAVEL_DATABASE_URL: postgresql://travel:${TRAVEL_DB_PASSWORD:?Set a URL-safe database password}@postgres:5432/travel
+    TRAVEL_DATABASE_SCHEMA: agent
+    TRAVEL_CHECKPOINT_SCHEMA: agent_checkpoint
+    TRAVEL_REDIS_URL: redis://:${TRAVEL_REDIS_PASSWORD:?Set a URL-safe Redis password}@redis:6379/2
+    TRAVEL_RABBITMQ_HOST: rabbitmq
+    TRAVEL_RABBITMQ_PORT: 5672
+    TRAVEL_RABBITMQ_USER: travel
+    TRAVEL_RABBITMQ_PASSWORD: ${TRAVEL_RABBITMQ_PASSWORD:?Set a RabbitMQ password}
+    TRAVEL_OFFLINE_DEMO: ${TRAVEL_OFFLINE_DEMO:-1}
+    TRAVEL_PLANNING_TASK_TIMEOUT_SECONDS: ${TRAVEL_PLANNING_TASK_TIMEOUT_SECONDS:-900}
+  read_only: true
+  tmpfs:
+    - /tmp
+    - /run/travel:uid=10001,gid=10001,mode=0700
+  security_opt: [no-new-privileges:true]
+  stop_grace_period: 20s
+
+services:
+  postgres:
+    <<: *service
+    image: postgres:15-alpine
+    networks: [app]
+    environment:
+      POSTGRES_DB: travel
+      POSTGRES_USER: travel
+      POSTGRES_PASSWORD: ${TRAVEL_DB_PASSWORD:?Set a database password}
+    volumes: [postgres:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U travel -d travel"]
+      interval: 3s
+      timeout: 4s
+      retries: 30
+
+  redis:
+    <<: *service
+    image: redis:7.4-alpine
+    networks: [app]
+    environment:
+      REDIS_PASSWORD: ${TRAVEL_REDIS_PASSWORD:?Set a Redis password}
+    command: [sh, -c, 'exec redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD"']
+    volumes: [redis:/data]
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -qx PONG']
+      interval: 3s
+      timeout: 4s
+      retries: 30
+
+  rabbitmq:
+    <<: *service
+    image: rabbitmq:4.2-management
+    hostname: xingjian-rabbitmq
+    networks: [app]
+    environment:
+      RABBITMQ_DEFAULT_USER: travel
+      RABBITMQ_DEFAULT_PASS: ${TRAVEL_RABBITMQ_PASSWORD:?Set a RabbitMQ password}
+      RABBITMQ_DEFAULT_VHOST: xingjian
+    volumes: [rabbitmq:/var/lib/rabbitmq]
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, check_port_connectivity]
+      interval: 5s
+      timeout: 5s
+      retries: 25
+
+  python-api:
+    <<: *python
+    build:
+      context: ../..
+      dockerfile: server/deploy/python.Dockerfile
+      args:
+        PYTHON_IMAGE: ${TRAVEL_PYTHON_BASE:-python:3.10-slim-bookworm}
+        NODE_IMAGE: ${TRAVEL_NODE_BASE:-node:22-bookworm-slim}
+        PIP_INDEX_URL: ${TRAVEL_PIP_INDEX:-https://pypi.org/simple}
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, /opt/travel/check.py, agent]
+      interval: 5s
+      timeout: 5s
+      retries: 25
+
+  java:
+    <<: *service
+    image: xingjian-web:${TRAVEL_RELEASE:-local}
+    build:
+      context: ../..
+      dockerfile: server/deploy/java.Dockerfile
+      args:
+        MAVEN_IMAGE: ${TRAVEL_MAVEN_BASE:-maven:3.9-eclipse-temurin-17}
+        JRE_IMAGE: ${TRAVEL_JRE_BASE:-eclipse-temurin:17-jre-jammy}
+    networks: [app, edge, monitor]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      python-api: {condition: service_healthy}
+    environment:
+      TRAVEL_INTERNAL_SECRET: ${TRAVEL_INTERNAL_SECRET:?Set an independent internal secret}
+      TRAVEL_SERVER_PORT: 8080
+      TRAVEL_FRONTEND_DIR: /opt/travel/frontend
+      PYTHON_AGENT_BASE_URL: http://python-api:8011
+      TRAVEL_JDBC_URL: jdbc:postgresql://postgres:5432/travel
+      TRAVEL_DB_USER: travel
+      TRAVEL_DB_PASSWORD: ${TRAVEL_DB_PASSWORD:?Set a database password}
+      TRAVEL_REDIS_HOST: redis
+      TRAVEL_REDIS_PORT: 6379
+      TRAVEL_REDIS_PASSWORD: ${TRAVEL_REDIS_PASSWORD:?Set a Redis password}
+      TRAVEL_RABBITMQ_HOST: rabbitmq
+      TRAVEL_RABBITMQ_PORT: 5672
+      TRAVEL_RABBITMQ_USER: travel
+      TRAVEL_RABBITMQ_PASSWORD: ${TRAVEL_RABBITMQ_PASSWORD:?Set a RabbitMQ password}
+      TRAVEL_PLANNING_QUEUE_ENABLED: "true"
+      TRAVEL_COOKIE_SECURE: "true"
+      TRAVEL_METRICS_ADDRESS: 0.0.0.0
+      TRAVEL_METRICS_INTERNAL_NETWORK: "true"
+      TRAVEL_PLAN_USER_LIMIT: ${TRAVEL_PLAN_USER_LIMIT:-12}
+      TRAVEL_PLAN_GLOBAL_LIMIT: ${TRAVEL_PLAN_GLOBAL_LIMIT:-10}
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: [CMD-SHELL, "curl -fsS http://127.0.0.1:8080/api/ready >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 25
+
+  worker:
+    <<: *python
+    command: [python, -m, app.planning_worker]
+    environment:
+      <<: *python-env
+      TRAVEL_WORKER_READY_FILE: /tmp/travel-worker.ready
+    depends_on:
+      java: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, /opt/travel/check.py, worker]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  indexer:
+    <<: *python
+    profiles: [knowledge]
+    command: [python, scripts/knowledge_worker.py]
+    depends_on:
+      python-api: {condition: service_healthy}
+
+  gateway:
+    <<: *service
+    image: nginx:stable-alpine
+    networks: [edge]
+    depends_on:
+      java: {condition: service_healthy}
+    ports: ["${TRAVEL_BIND_IP:-127.0.0.1}:${TRAVEL_HTTPS_PORT:-8443}:443"]
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${TRAVEL_TLS_DIR:-./tls}:/etc/nginx/tls:ro
+    healthcheck:
+      test: [CMD-SHELL, "wget -q --no-check-certificate -O /dev/null https://127.0.0.1/api/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  prometheus:
+    <<: *service
+    image: quay.io/prometheus/prometheus:v3.13.1
+    networks: [monitor]
+    ports: ["127.0.0.1:${TRAVEL_PROMETHEUS_PORT:-19090}:9090"]
+    command: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.path=/prometheus, --storage.tsdb.retention.time=7d, --storage.tsdb.retention.size=1GB]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus:/prometheus
+
+  grafana:
+    <<: *service
+    image: grafana/grafana:13.1.0
+    profiles: [dashboards]
+    networks: [monitor]
+    ports: ["127.0.0.1:${TRAVEL_GRAFANA_PORT:-13000}:3000"]
+    environment:
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SECURITY_ADMIN_PASSWORD: ${TRAVEL_GRAFANA_PASSWORD:-}
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - 'test $${#GF_SECURITY_ADMIN_PASSWORD} -ge 16 || { echo "Set TRAVEL_GRAFANA_PASSWORD (16+ characters)"; exit 1; }; exec /run.sh'
+    command: []
+    volumes:
+      - grafana:/var/lib/grafana
+      - ./grafana-datasource.yml:/etc/grafana/provisioning/datasources/travel.yml:ro
+      - ./grafana-dashboard-provider.yml:/etc/grafana/provisioning/dashboards/travel.yml:ro
+      - ./grafana-planning.json:/var/lib/grafana/dashboards/travel.json:ro
+
+networks:
+  app:
+  edge:
+  monitor:
+volumes:
+  postgres:
+  redis:
+  rabbitmq:
+  prometheus:
+  grafana:

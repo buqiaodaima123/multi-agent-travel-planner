@@ -1,0 +1,50 @@
+services:
+  rabbitmq:
+    image: rabbitmq:4.2-management
+    hostname: xingjian-rabbitmq
+    ports:
+      - "127.0.0.1:${TRAVEL_RABBITMQ_PORT:-55672}:5672"
+    environment:
+      RABBITMQ_DEFAULT_USER: ${TRAVEL_RABBITMQ_USER:-travel}
+      RABBITMQ_DEFAULT_PASS: ${TRAVEL_RABBITMQ_PASSWORD:?Set TRAVEL_RABBITMQ_PASSWORD}
+      RABBITMQ_DEFAULT_VHOST: xingjian
+    volumes:
+      - travel_rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  redis:
+    image: redis:7.4-alpine
+    ports:
+      - "127.0.0.1:${TRAVEL_REDIS_PORT:-56379}:6379"
+    environment:
+      REDIS_PASSWORD: ${TRAVEL_REDIS_PASSWORD:?Set TRAVEL_REDIS_PASSWORD}
+    command: ["sh", "-c", "exec redis-server --appendonly yes --appendfsync everysec --maxmemory 256mb --maxmemory-policy noeviction --requirepass \"$$REDIS_PASSWORD\""]
+    volumes:
+      - travel_redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  postgres:
+    image: postgres:15-alpine
+    ports:
+      - "127.0.0.1:${TRAVEL_DB_PORT:-55432}:5432"
+    environment:
+      POSTGRES_DB: travel
+      POSTGRES_USER: travel
+      POSTGRES_PASSWORD: ${TRAVEL_DB_PASSWORD:?Set TRAVEL_DB_PASSWORD}
+    volumes:
+      - travel_accounts:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U travel -d travel"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+volumes:
+  travel_accounts:
+  travel_redis:
+  travel_rabbitmq:

@@ -1,0 +1,29 @@
+# 第一版本地运行依赖（Python 3.10+）
+langgraph>=0.3,<0.4
+langgraph-checkpoint-sqlite>=2.0,<3
+langgraph-checkpoint-postgres==2.0.21
+psycopg[binary,pool]>=3.2,<4
+redis>=5,<7
+pika>=1.3.2,<2
+langchain>=0.3,<0.4
+# 与当前 LangGraph 0.3 约束一致，避免旧环境残留 core 1.x 导致已安装但依赖不兼容。
+langchain-core>=0.3.85,<0.4
+langchain-openai>=0.3,<0.4
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.7
+pydantic-settings>=2.3
+httpx>=0.27
+tokenizers>=0.23,<0.24
+python-multipart>=0.0.9
+pytest>=8.0
+# Windows 不自带 IANA 时区数据库，营业安排通过 zoneinfo + tzdata 校验地点时区。
+tzdata>=2024.1
+
+# 官方 MCP 客户端与 JSON Schema 校验；连接只在真实交通调用时创建。
+mcp>=1.30,<2
+jsonschema>=4.23,<5
+
+# 行程导出：PDF 内嵌中文字体；PNG 长图与 PDF 共用排版内容。
+reportlab>=4.4,<5
+Pillow>=11,<13

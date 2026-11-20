@@ -1,0 +1,7 @@
+# 显式 local 配置使用本机文件账号库；默认服务器配置使用 PostgreSQL。
+spring:
+  datasource:
+    url: jdbc:h2:file:${TRAVEL_LOCAL_DB:./data/accounts};MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE
+    username: sa
+    password: ""
+    driver-class-name: org.h2.Driver

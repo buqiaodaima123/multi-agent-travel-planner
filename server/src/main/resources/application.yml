@@ -1,0 +1,82 @@
+# Java 业务服务配置。密钥只从环境变量读取，不写进仓库。
+server:
+  port: ${TRAVEL_SERVER_PORT:8080}
+
+spring:
+  rabbitmq:
+    host: ${TRAVEL_RABBITMQ_HOST:127.0.0.1}
+    port: ${TRAVEL_RABBITMQ_PORT:55672}
+    username: ${TRAVEL_RABBITMQ_USER:travel}
+    password: ${TRAVEL_RABBITMQ_PASSWORD:}
+    virtual-host: xingjian
+    connection-timeout: 3s
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+  data:
+    redis:
+      host: ${TRAVEL_REDIS_HOST:127.0.0.1}
+      port: ${TRAVEL_REDIS_PORT:56379}
+      password: ${TRAVEL_REDIS_PASSWORD}
+      database: 0
+      connect-timeout: 2s
+      timeout: 2s
+  session:
+    timeout: ${TRAVEL_SESSION_TIMEOUT:12h}
+    redis:
+      namespace: ${TRAVEL_REDIS_NAMESPACE:xingjian}:session
+      repository-type: default
+      flush-mode: on-save
+      save-mode: on-set-attribute
+  servlet:
+    multipart:
+      enabled: false
+  datasource:
+    url: ${TRAVEL_JDBC_URL:jdbc:postgresql://127.0.0.1:5432/travel}
+    username: ${TRAVEL_DB_USER:travel}
+    password: ${TRAVEL_DB_PASSWORD:}
+  application:
+    name: travel-server
+
+agent:
+  python:
+    base-url: ${PYTHON_AGENT_BASE_URL:http://127.0.0.1:8010}
+    # 与 Python 侧 TRAVEL_INTERNAL_SECRET 必须完全一致；为空时服务启动失败。
+    internal-secret: ${TRAVEL_INTERNAL_SECRET:}
+    timeout: ${PYTHON_AGENT_TIMEOUT:15s}
+
+logging:
+  level:
+    com.xingjian.travel: INFO
+
+management:
+  server:
+    port: ${TRAVEL_METRICS_PORT:9081}
+    address: ${TRAVEL_METRICS_ADDRESS:127.0.0.1}
+  endpoints:
+    access:
+      default: none
+    web:
+      exposure:
+        include: prometheus
+  endpoint:
+    prometheus:
+      access: read-only
+
+server.servlet.session:
+  timeout: ${TRAVEL_SESSION_TIMEOUT:12h}
+  cookie:
+    http-only: true
+    same-site: lax
+    secure: ${TRAVEL_COOKIE_SECURE:false}
+travel:
+  planning-queue:
+    enabled: ${TRAVEL_PLANNING_QUEUE_ENABLED:false}
+  frontend-dir: ${TRAVEL_FRONTEND_DIR:../frontend}
+  rate-limit:
+    namespace: ${TRAVEL_REDIS_NAMESPACE:xingjian}
+    user-limit: ${TRAVEL_PLAN_USER_LIMIT:12}
+    user-window-ms: ${TRAVEL_PLAN_USER_WINDOW_MS:60000}
+    global-limit: ${TRAVEL_PLAN_GLOBAL_LIMIT:10}
+    global-window-ms: ${TRAVEL_PLAN_GLOBAL_WINDOW_MS:1000}
